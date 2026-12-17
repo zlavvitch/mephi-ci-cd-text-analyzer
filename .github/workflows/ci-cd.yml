@@ -265,6 +265,7 @@ jobs:
 
       - name: Deploy Docker image with Ansible
         run: |
+          set -euo pipefail
           mkdir -p target/deploy
           "$RUNNER_TEMP/ansible-venv/bin/ansible-playbook" \
             -i '192.168.252.2,' \
@@ -275,6 +276,7 @@ jobs:
 
       - name: Verify Ansible idempotency
         run: |
+          set -euo pipefail
           "$RUNNER_TEMP/ansible-venv/bin/ansible-playbook" \
             -i '192.168.252.2,' \
             -u ubuntu \
