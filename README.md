@@ -1,44 +1,74 @@
 # Text Analyzer
 
-Java 17 console application for analyzing text.
+Java 17 application for text analysis.
+
+Repository:
+https://github.com/zlavvitch/mephi-ci-cd-text-analyzer
 
 ## Technologies
+
 - Java 17
 - Maven
 - JUnit 5
-- Docker (multistage build)
+- Docker multistage build
 - GitHub Actions
 - GitHub Container Registry (GHCR)
 
-## Local build
+## Build and unit tests
 
-    mvn clean verify
+mvn clean verify
 
-## Local Docker build
+## Build Docker image
 
-    docker build -t text-analyzer:1.0.0 .
+docker build -t text-analyzer:1.1.0 .
 
-## Published Docker image
+## Run HTTP API locally
 
-Registry: GitHub Container Registry (GHCR)
+docker run -d --rm \
+  --name text-analyzer-api \
+  -p 127.0.0.1:8081:8080 \
+  text-analyzer:1.1.0
 
-Image: ghcr.io/zlavvitch/mephi-ci-cd-text-analyzer:1.0.0
+## API endpoints
 
-Download:
+Health check:
 
-    docker pull ghcr.io/zlavvitch/mephi-ci-cd-text-analyzer:1.0.0
+curl http://127.0.0.1:8081/health
+
+Text analysis:
+
+curl -G \
+  --data-urlencode "text=Hello world" \
+  http://127.0.0.1:8081/analyze
+
+Expected response:
+
+{"characters":11,"words":2,"lines":1}
+
+## E2E tests
+
+./tests/e2e/test-api.sh text-analyzer:1.1.0
+
+## Published image
+
+Registry: GitHub Container Registry
+
+Image:
+ghcr.io/zlavvitch/mephi-ci-cd-text-analyzer:1.1.0
+
+Pull:
+docker pull ghcr.io/zlavvitch/mephi-ci-cd-text-analyzer:1.1.0
 
 Run:
+docker run -d --rm \
+  --name text-analyzer-api \
+  -p 127.0.0.1:8081:8080 \
+  ghcr.io/zlavvitch/mephi-ci-cd-text-analyzer:1.1.0
 
-    docker run --rm ghcr.io/zlavvitch/mephi-ci-cd-text-analyzer:1.0.0 "Hello world"
+The 1.1.0 image will be available after the
+updated GitHub Actions workflow publishes it.
 
-Expected output:
-
-    Characters: 11
-    Words: 2
-    Lines: 1
-
-## CI/CD
+## CI/CD pipeline
 
 Workflow: .github/workflows/ci-cd.yml
 
@@ -47,12 +77,20 @@ Triggers:
 - Pull request to main
 - Manual workflow_dispatch
 
-Jobs:
-1. Build, test and upload Java JAR artifact.
-2. Build and push multi-platform Docker image to GHCR.
+Security:
+- CodeQL (SAST)
+- Trivy (SCA)
+- Gitleaks (secret scanning)
 
-Docker publishing runs after successful tests and is skipped for pull requests.
+Testing:
+- JUnit unit tests
+- Docker API E2E tests
 
-The Dockerfile uses two stages:
-- Build stage: Maven and JDK 17.
-- Runtime stage: JRE 17 and application JAR only.
+Build:
+- Maven
+- Multistage Docker
+- Multi-platform images (amd64/arm64)
+
+Deployment:
+- Ansible deployment will be added
+  in the next project stage.

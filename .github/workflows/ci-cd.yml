@@ -11,7 +11,102 @@ permissions:
   contents: read
 
 jobs:
+  sast-codeql:
+    name: SAST - CodeQL
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@v4
+        with:
+          languages: java-kotlin
+          build-mode: none
+
+      - name: Analyze Java code
+        uses: github/codeql-action/analyze@v4
+
+  sca-trivy:
+    name: SCA - Trivy
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Prepare reports directory
+        run: mkdir -p security-reports
+
+      - name: Scan Maven dependencies
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          scan-type: fs
+          scan-ref: .
+          scanners: vuln
+          vuln-type: library
+          severity: HIGH,CRITICAL
+          format: table
+          output: security-reports/trivy.txt
+          exit-code: '1'
+
+      - name: Show scan results
+        if: always()
+        run: |
+          if [ -f security-reports/trivy.txt ]; then
+            cat security-reports/trivy.txt
+          fi
+
+      - name: Upload SCA report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: sca-trivy-report
+          path: security-reports/trivy.txt
+          if-no-files-found: warn
+
+  secrets-gitleaks:
+    name: Secrets - Gitleaks
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout full history
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Scan Git history for secrets
+        run: |
+          mkdir -p security-reports
+          if docker run --rm --network none \
+            -v "$GITHUB_WORKSPACE:/repo:ro" \
+            -w /repo \
+            ghcr.io/gitleaks/gitleaks:v8.30.1 \
+            git --redact=100 --log-opts="--all" /repo; then
+              echo "PASS: No secrets detected" > security-reports/gitleaks-status.txt
+          else
+              echo "FAIL: Possible secret detected" > security-reports/gitleaks-status.txt
+              exit 1
+          fi
+
+      - name: Upload secrets scan status
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: secrets-scan-status
+          path: security-reports/gitleaks-status.txt
+          if-no-files-found: warn
+
   build-and-test:
+    needs: [sast-codeql, sca-trivy, secrets-gitleaks]
     name: Build, Test and Save Artifact
     runs-on: ubuntu-latest
 
@@ -33,14 +128,40 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: text-analyzer-jar
-          path: target/text-analyzer-1.0.0.jar
+          path: target/text-analyzer-1.1.0.jar
           if-no-files-found: error
           retention-days: 30
+
+  e2e-docker:
+    name: E2E - Docker API
+    needs: build-and-test
+    runs-on: ubuntu-latest
+
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Build Docker image for E2E
+        run: docker build -t text-analyzer:e2e .
+
+      - name: Run E2E tests
+        run: bash tests/e2e/test-api.sh text-analyzer:e2e
+
+      - name: Upload E2E test report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: e2e-test-report
+          path: target/e2e/result.txt
+          if-no-files-found: error
 
   docker-build-and-push:
     name: Build and Push Docker Image
     if: github.event_name != 'pull_request'
-    needs: build-and-test
+    needs: e2e-docker
     runs-on: ubuntu-latest
 
     permissions:
@@ -71,7 +192,7 @@ jobs:
           platforms: linux/amd64,linux/arm64
           push: true
           tags: |
-            ghcr.io/zlavvitch/mephi-ci-cd-text-analyzer:1.0.0
+            ghcr.io/zlavvitch/mephi-ci-cd-text-analyzer:1.1.0
             ghcr.io/zlavvitch/mephi-ci-cd-text-analyzer:sha-${{ github.sha }}
           labels: |
             org.opencontainers.image.source=https://github.com/zlavvitch/mephi-ci-cd-text-analyzer
