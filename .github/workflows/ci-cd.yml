@@ -198,3 +198,97 @@ jobs:
             org.opencontainers.image.source=https://github.com/zlavvitch/mephi-ci-cd-text-analyzer
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+  deploy-ansible:
+    name: Deploy to Ubuntu via Ansible
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    needs: docker-build-and-push
+    runs-on: ubuntu-latest
+
+    concurrency:
+      group: text-analyzer-production
+      cancel-in-progress: false
+
+    permissions:
+      contents: read
+      id-token: write
+
+    env:
+      ANSIBLE_HOST_KEY_CHECKING: "True"
+      ANSIBLE_NOCOLOR: "1"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Connect to Tailscale
+        uses: tailscale/github-action@v4
+        with:
+          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          audience: ${{ secrets.TS_AUDIENCE }}
+          tags: tag:ci
+          args: --accept-routes
+
+      - name: Install Ansible
+        run: |
+          python3 -m venv "$RUNNER_TEMP/ansible-venv"
+          "$RUNNER_TEMP/ansible-venv/bin/pip" install 'ansible-core>=2.19,<2.23'
+          "$RUNNER_TEMP/ansible-venv/bin/ansible-galaxy" collection install -r ansible/requirements.yml
+
+      - name: Configure SSH
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+        run: |
+          mkdir -p "$HOME/.ssh"
+          chmod 700 "$HOME/.ssh"
+          printf '%s\n' "$DEPLOY_SSH_KEY" > "$HOME/.ssh/id_ed25519"
+          chmod 600 "$HOME/.ssh/id_ed25519"
+          cp ansible/known_hosts "$HOME/.ssh/known_hosts"
+          chmod 600 "$HOME/.ssh/known_hosts"
+          ssh-keygen -y -f "$HOME/.ssh/id_ed25519" > /dev/null
+
+      - name: Verify SSH connection to Ubuntu
+        run: |
+          for attempt in $(seq 1 12); do
+            if ssh -i "$HOME/.ssh/id_ed25519" \
+              -o IdentitiesOnly=yes \
+              -o BatchMode=yes \
+              -o StrictHostKeyChecking=yes \
+              -o ConnectTimeout=8 \
+              ubuntu@192.168.252.2 'hostname'; then
+              exit 0
+            fi
+            echo "SSH not ready, attempt $attempt"
+            sleep 5
+          done
+          exit 1
+
+      - name: Deploy Docker image with Ansible
+        run: |
+          mkdir -p target/deploy
+          "$RUNNER_TEMP/ansible-venv/bin/ansible-playbook" \
+            -i '192.168.252.2,' \
+            -u ubuntu \
+            --private-key "$HOME/.ssh/id_ed25519" \
+            --extra-vars "image_ref=ghcr.io/zlavvitch/mephi-ci-cd-text-analyzer:sha-${GITHUB_SHA}" \
+            ansible/deploy.yml | tee target/deploy/first-run.log
+
+      - name: Verify Ansible idempotency
+        run: |
+          "$RUNNER_TEMP/ansible-venv/bin/ansible-playbook" \
+            -i '192.168.252.2,' \
+            -u ubuntu \
+            --private-key "$HOME/.ssh/id_ed25519" \
+            --extra-vars "image_ref=ghcr.io/zlavvitch/mephi-ci-cd-text-analyzer:sha-${GITHUB_SHA}" \
+            ansible/deploy.yml | tee target/deploy/second-run.log
+
+          grep -E '^192\.168\.252\.2.*changed=0.*failed=0' \
+            target/deploy/second-run.log
+
+      - name: Upload deployment reports
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: ansible-deployment-report
+          path: target/deploy/*.log
+          if-no-files-found: warn

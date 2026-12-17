@@ -1,0 +1,53 @@
+---
+- name: Deploy Text Analyzer API
+  hosts: all
+  become: true
+  gather_facts: false
+
+  vars:
+    image_ref: "ghcr.io/zlavvitch/mephi-ci-cd-text-analyzer:1.1.0"
+
+  tasks:
+    - name: Ensure Python requests is installed
+      ansible.builtin.apt:
+        name: python3-requests
+        state: present
+
+    - name: Deploy Text Analyzer container
+      community.docker.docker_container:
+        name: text-analyzer-api
+        image: "{{ image_ref }}"
+        state: started
+        pull: missing
+        restart_policy: unless-stopped
+        published_ports:
+          - "127.0.0.1:8081:8080"
+
+    - name: Check API health
+      ansible.builtin.uri:
+        url: "http://127.0.0.1:8081/health"
+        return_content: true
+        status_code: 200
+      register: health_check
+      retries: 10
+      delay: 2
+      until: (health_check.status | default(0)) == 200
+
+    - name: Verify health response
+      ansible.builtin.assert:
+        that:
+          - health_check.json.status == "ok"
+
+    - name: Check text analysis API
+      ansible.builtin.uri:
+        url: "http://127.0.0.1:8081/analyze?text=Hello%20world"
+        return_content: true
+        status_code: 200
+      register: analyze_result
+
+    - name: Verify text analysis result
+      ansible.builtin.assert:
+        that:
+          - analyze_result.json.characters == 11
+          - analyze_result.json.words == 2
+          - analyze_result.json.lines == 1
